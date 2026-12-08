@@ -1,6 +1,6 @@
 
 from typing import Optional
-
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi import FastAPI, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -11,7 +11,14 @@ from sqlalchemy import text
 
 from app.database import get_db
 from app.models import Customer, Recipient, Transfer
-from app.schemas import TransferCreate, TransferResponse
+from app.schemas import (
+    CustomerCreate,
+    CustomerResponse,
+    RecipientCreate,
+    RecipientResponse,
+    TransferCreate,
+    TransferResponse
+)
 from app.fee import calculate_fee
 
 
@@ -20,7 +27,16 @@ app = FastAPI(
     description="A simple money transfer service built with FastAPI and PostgreSQL",
     version="1.0.0"
 )
-
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # HANDLE INVALID INPUT
 @app.exception_handler(RequestValidationError)
@@ -35,6 +51,122 @@ async def validation_exception_handler(
         }
     )
 
+
+# GET ALL CUSTOMERS
+@app.get("/customers")
+def get_customers(db: Session = Depends(get_db)):
+    customers = db.query(Customer).order_by(Customer.id).all()
+
+    return [
+        {
+            "id": customer.id,
+            "full_name": customer.full_name,
+            "email": customer.email
+        }
+        for customer in customers
+    ]
+# REGISTER A NEW CUSTOMER
+@app.post(
+    "/customers",
+    response_model=CustomerResponse,
+    status_code=201
+)
+def register_customer(
+    customer_data: CustomerCreate,
+    db: Session = Depends(get_db)
+):
+    # Check whether the email is already registered
+    existing_customer = db.query(Customer).filter(
+        Customer.email == customer_data.email
+    ).first()
+
+    if existing_customer:
+        raise HTTPException(
+            status_code=409,
+            detail="A customer with this email already exists"
+        )
+
+    # Create the new customer
+    new_customer = Customer(
+        full_name=customer_data.full_name,
+        email=customer_data.email
+    )
+
+    db.add(new_customer)
+    db.commit()
+    db.refresh(new_customer)
+
+    return new_customer
+
+
+# GET A CUSTOMER'S RECIPIENTS
+@app.get("/customers/{customer_id}/recipients")
+def get_recipients(customer_id: int, db: Session = Depends(get_db)):
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id
+    ).first()
+
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    recipients = db.query(Recipient).filter(
+        Recipient.customer_id == customer_id
+    ).order_by(Recipient.id).all()
+
+    return [
+        {
+            "id": recipient.id,
+            "full_name": recipient.full_name,
+            "email": recipient.email
+        }
+        for recipient in recipients
+    ]
+# REGISTER A NEW RECIPIENT
+@app.post(
+    "/customers/{customer_id}/recipients",
+    response_model=RecipientResponse,
+    status_code=201
+)
+def register_recipient(
+    customer_id: int,
+    recipient_data: RecipientCreate,
+    db: Session = Depends(get_db)
+):
+    # Check whether the customer exists
+    customer = db.query(Customer).filter(
+        Customer.id == customer_id
+    ).first()
+
+    if customer is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Customer not found"
+        )
+
+    # Check for duplicate recipient email under this customer
+    existing_recipient = db.query(Recipient).filter(
+        Recipient.customer_id == customer_id,
+        Recipient.email == recipient_data.email
+    ).first()
+
+    if existing_recipient:
+        raise HTTPException(
+            status_code=409,
+            detail="This recipient email is already registered for this customer"
+        )
+
+    # Create the recipient
+    new_recipient = Recipient(
+        customer_id=customer_id,
+        full_name=recipient_data.full_name,
+        email=recipient_data.email
+    )
+
+    db.add(new_recipient)
+    db.commit()
+    db.refresh(new_recipient)
+
+    return new_recipient
 
 # 1. HEALTH CHECK
 @app.get("/health")
